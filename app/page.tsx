@@ -31,11 +31,17 @@ interface Product {
   imageUrls: string[];
 }
 
+// Sentinel values that map back to `undefined` when selected
+const ALL_CATEGORIES = "all-categories";
+const ALL_SUBCATEGORIES = "all-subcategories";
+
 export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [subCategories, setSubCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  // Bug 3 fix: separate state so we can debounce without blocking the input
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string | undefined>(
     undefined
   );
@@ -43,18 +49,33 @@ export default function Home() {
     string | undefined
   >(undefined);
   const [loading, setLoading] = useState(true);
+  // Bug 4 fix: track fetch errors so the UI doesn't hang on "Loading..."
+  const [error, setError] = useState<string | null>(null);
+
+  // Bug 3: 300 ms debounce — clears the previous timer on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     fetch("/api/categories")
       .then((res) => res.json())
-      .then((data) => setCategories(data.categories));
+      .then((data) => setCategories(data.categories))
+      .catch(() => {
+        // categories failing is non-fatal; we just show an empty dropdown
+      });
   }, []);
 
   useEffect(() => {
     if (selectedCategory) {
-      fetch(`/api/subcategories`)
+      // Bug 1 fix: pass the category param so the API filters subcategories correctly
+      fetch(
+        `/api/subcategories?category=${encodeURIComponent(selectedCategory)}`
+      )
         .then((res) => res.json())
-        .then((data) => setSubCategories(data.subCategories));
+        .then((data) => setSubCategories(data.subCategories))
+        .catch(() => setSubCategories([]));
     } else {
       setSubCategories([]);
       setSelectedSubCategory(undefined);
@@ -63,19 +84,28 @@ export default function Home() {
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     const params = new URLSearchParams();
-    if (search) params.append("search", search);
+    if (debouncedSearch) params.append("search", debouncedSearch);
     if (selectedCategory) params.append("category", selectedCategory);
     if (selectedSubCategory) params.append("subCategory", selectedSubCategory);
     params.append("limit", "20");
 
+    // Bug 4 fix: catch network/server errors and surface them to the user;
+    // `finally` guarantees loading is cleared even when a fetch fails
     fetch(`/api/products?${params}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setProducts(data.products);
-        setLoading(false);
-      });
-  }, [search, selectedCategory, selectedSubCategory]);
+      .then((res) => {
+        if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+        return res.json();
+      })
+      .then((data) => setProducts(data.products))
+      .catch((err: unknown) =>
+        setError(
+          err instanceof Error ? err.message : "Failed to load products"
+        )
+      )
+      .finally(() => setLoading(false));
+  }, [debouncedSearch, selectedCategory, selectedSubCategory]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -94,14 +124,21 @@ export default function Home() {
               />
             </div>
 
+            {/* Bug 5 fix: sentinel "All Categories" item lets users deselect
+                without having to hit "Clear Filters" */}
             <Select
               value={selectedCategory}
-              onValueChange={(value) => setSelectedCategory(value || undefined)}
+              onValueChange={(value) =>
+                setSelectedCategory(
+                  value === ALL_CATEGORIES ? undefined : value
+                )
+              }
             >
               <SelectTrigger className="w-full md:w-[200px]">
                 <SelectValue placeholder="All Categories" />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value={ALL_CATEGORIES}>All Categories</SelectItem>
                 {categories.map((cat) => (
                   <SelectItem key={cat} value={cat}>
                     {cat}
@@ -114,13 +151,19 @@ export default function Home() {
               <Select
                 value={selectedSubCategory}
                 onValueChange={(value) =>
-                  setSelectedSubCategory(value || undefined)
+                  setSelectedSubCategory(
+                    value === ALL_SUBCATEGORIES ? undefined : value
+                  )
                 }
               >
                 <SelectTrigger className="w-full md:w-[200px]">
                   <SelectValue placeholder="All Subcategories" />
                 </SelectTrigger>
                 <SelectContent>
+                  {/* Bug 5 fix: same sentinel pattern for subcategories */}
+                  <SelectItem value={ALL_SUBCATEGORIES}>
+                    All Subcategories
+                  </SelectItem>
                   {subCategories.map((subCat) => (
                     <SelectItem key={subCat} value={subCat}>
                       {subCat}
@@ -151,6 +194,10 @@ export default function Home() {
           <div className="text-center py-12">
             <p className="text-muted-foreground">Loading products...</p>
           </div>
+        ) : error ? (
+          <div className="text-center py-12">
+            <p className="text-destructive">{error}</p>
+          </div>
         ) : products.length === 0 ? (
           <div className="text-center py-12">
             <p className="text-muted-foreground">No products found</p>
@@ -164,9 +211,12 @@ export default function Home() {
               {products.map((product) => (
                 <Link
                   key={product.stacklineSku}
+                  // Bug 2 fix: pass only the SKU in the URL — the detail page
+                  // fetches full product data from the API, avoiding URL length
+                  // limits, browser-history bloat, and data exposure in the bar
                   href={{
                     pathname: "/product",
-                    query: { product: JSON.stringify(product) },
+                    query: { sku: product.stacklineSku },
                   }}
                 >
                   <Card className="h-full hover:shadow-lg transition-shadow cursor-pointer">

@@ -1,6 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+// Bug 6 fix: useSearchParams() requires a Suspense boundary in Next.js 14+.
+// We split into an outer shell (exported default) that provides the boundary,
+// and an inner component that calls the hook.
+import { Suspense, useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -19,35 +22,67 @@ interface Product {
   retailerSku: string;
 }
 
-export default function ProductPage() {
+function ProductDetail() {
   const searchParams = useSearchParams();
-  const productParam = searchParams.get('product');
+  // Bug 2 fix: read the SKU from the URL and fetch full product data from the
+  // API instead of deserialising a JSON blob from the query string
+  const sku = searchParams.get('sku');
   const [product, setProduct] = useState<Product | null>(null);
   const [selectedImage, setSelectedImage] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (productParam) {
-      try {
-        const parsedProduct = JSON.parse(productParam);
-        setProduct(parsedProduct);
-      } catch (error) {
-        console.error('Failed to parse product data:', error);
-      }
+    if (!sku) {
+      setLoading(false);
+      return;
     }
-  }, [productParam]);
 
-  if (!product) {
+    fetch(`/api/products/${encodeURIComponent(sku)}`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`Product not found (${res.status})`);
+        return res.json();
+      })
+      .then((data: Product) => setProduct(data))
+      .catch((err: unknown) =>
+        setError(err instanceof Error ? err.message : 'Failed to load product')
+      )
+      .finally(() => setLoading(false));
+  }, [sku]);
+
+  const backButton = (
+    <Link href="/">
+      <Button variant="ghost" className="mb-4">
+        <ArrowLeft className="mr-2 h-4 w-4" />
+        Back to Products
+      </Button>
+    </Link>
+  );
+
+  if (loading) {
     return (
       <div className="min-h-screen bg-background">
         <div className="container mx-auto px-4 py-8">
-          <Link href="/">
-            <Button variant="ghost" className="mb-4">
-              <ArrowLeft className="mr-2 h-4 w-4" />
-              Back to Products
-            </Button>
-          </Link>
+          {backButton}
           <Card className="p-8">
-            <p className="text-center text-muted-foreground">Product not found</p>
+            <p className="text-center text-muted-foreground">
+              Loading product...
+            </p>
+          </Card>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !product) {
+    return (
+      <div className="min-h-screen bg-background">
+        <div className="container mx-auto px-4 py-8">
+          {backButton}
+          <Card className="p-8">
+            <p className="text-center text-muted-foreground">
+              {error ?? 'Product not found'}
+            </p>
           </Card>
         </div>
       </div>
@@ -57,12 +92,7 @@ export default function ProductPage() {
   return (
     <div className="min-h-screen bg-background">
       <div className="container mx-auto px-4 py-8">
-        <Link href="/">
-          <Button variant="ghost" className="mb-4">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Products
-          </Button>
-        </Link>
+        {backButton}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="space-y-4">
@@ -113,7 +143,9 @@ export default function ProductPage() {
                 <Badge variant="outline">{product.subCategoryName}</Badge>
               </div>
               <h1 className="text-3xl font-bold mb-2">{product.title}</h1>
-              <p className="text-sm text-muted-foreground">SKU: {product.retailerSku}</p>
+              <p className="text-sm text-muted-foreground">
+                SKU: {product.retailerSku}
+              </p>
             </div>
 
             {product.featureBullets.length > 0 && (
@@ -135,5 +167,21 @@ export default function ProductPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+// Bug 6 fix: wrap the component that calls useSearchParams() in Suspense so
+// the production build does not throw during static generation
+export default function ProductPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-background flex items-center justify-center">
+          <p className="text-muted-foreground">Loading...</p>
+        </div>
+      }
+    >
+      <ProductDetail />
+    </Suspense>
   );
 }
